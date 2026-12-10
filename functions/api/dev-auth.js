@@ -1,4 +1,7 @@
+import { authLimited, recordAuthFailure, tooManyAttempts, timingSafeEqualText } from '../_shared/auth-limit.js';
+
 const SESSION_TTL_SECONDS = 60 * 60 * 12;
+const DEV_AUTH_LIMITS = { ip: 5, id: 10 };
 
 function json(data, init = {}) {
   return new Response(JSON.stringify(data), {
@@ -32,8 +35,8 @@ function safeDevId(v) {
 async function passwordOk(env, inputPassword) {
   const plain = env.ME2_DEV_PASSWORD || '';
   const hash = env.ME2_DEV_PASSWORD_HASH || '';
-  if (plain) return inputPassword === plain;
-  if (hash) return (await sha256Hex(inputPassword)) === String(hash).toLowerCase();
+  if (plain) return timingSafeEqualText(inputPassword, plain);
+  if (hash) return timingSafeEqualText(await sha256Hex(inputPassword), String(hash).toLowerCase());
   return false;
 }
 function configured(env) {
@@ -68,7 +71,12 @@ async function handlePost(context) {
   if (!id || !password) return json({ error: '開発者IDとパスワードを入力してください。' }, { status: 400 });
   if (password.length < 8) return json({ error: '開発者パスワードは8文字以上にしてください。' }, { status: 400 });
 
-  if (id !== env.ME2_DEV_ID || !(await passwordOk(env, password))) {
+  if (await authLimited(kv, 'dev', context.request, 'dev', DEV_AUTH_LIMITS)) return tooManyAttempts(json);
+
+  const idOk = await timingSafeEqualText(id, env.ME2_DEV_ID);
+  const passOk = await passwordOk(env, password);
+  if (!idOk || !passOk) {
+    await recordAuthFailure(kv, 'dev', context.request, 'dev');
     return json({ error: '開発者IDまたはパスワードが違います。' }, { status: 401 });
   }
 
