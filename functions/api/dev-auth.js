@@ -118,13 +118,13 @@ async function route(context) {
 // Cloudflare Pages Functions が method-specific handler を拾えない場合に備え、onRequestも用意する。
 export async function onRequest(context) {
   try { return await route(context); }
-  catch (e) { return json({ error: `開発者認証APIでエラーが発生しました: ${e && e.message ? e.message : String(e)}` }, { status: 500 }); }
+  catch (e) { console.error('開発者認証API', e); return json({ error: '開発者認証APIでエラーが発生しました。時間をおいて再度お試しください。' }, { status: 500 }); }
 }
 export async function onRequestPost(context) {
   try { return await handlePost(context); }
-  catch (e) { return json({ error: `開発者認証APIでエラーが発生しました: ${e && e.message ? e.message : String(e)}` }, { status: 500 }); }
+  catch (e) { console.error('開発者認証API', e); return json({ error: '開発者認証APIでエラーが発生しました。時間をおいて再度お試しください。' }, { status: 500 }); }
 }
 export async function onRequestGet(context) {
   try { return await handleGet(context); }
-  catch (e) { return json({ ok: false, error: `開発者認証APIでエラーが発生しました: ${e && e.message ? e.message : String(e)}` }, { status: 500 }); }
+  catch (e) { console.error('開発者認証API', e); return json({ ok: false, error: '開発者認証APIでエラーが発生しました。時間をおいて再度お試しください。' }, { status: 500 }); }
 }
