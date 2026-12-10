@@ -21,8 +21,8 @@ export async function publicMaintenanceGate(req,env,siteKey){
  if(!env?.DPI_MAINTENANCE_KV)return null; // Stage safely before the shared KV binding exists.
  let rule;
  try{
-  const globalRule=await env.DPI_MAINTENANCE_KV.get('maintenance:global','json');
-  rule=globalRule?.enabled===true?globalRule:await env.DPI_MAINTENANCE_KV.get('maintenance:site:'+siteKey,'json');
+  const globalRule=await env.DPI_MAINTENANCE_KV.get('maintenance:global',{type:'json',cacheTtl:60});
+  rule=globalRule?.enabled===true?globalRule:await env.DPI_MAINTENANCE_KV.get('maintenance:site:'+siteKey,{type:'json',cacheTtl:60});
  }catch(e){console.error('maintenance KV read failure',e?.name||'Error');return maintenanceResponse(req,DEFAULT_TEXT);}
  if(rule?.enabled!==true)return null;
  const message=typeof rule.message==='string'?rule.message.trim():'';
