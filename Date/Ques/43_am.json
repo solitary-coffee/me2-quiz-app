@@ -1838,7 +1838,7 @@
       "correct": [
         3
       ],
-      "negative": false,
+      "negative": true,
       "range": "医用治療機器",
       "tip": "要点：クラスI機器は保護接地を表す図記号を用いる。覚える：二重四角は $ \text{クラスII} $ の二重絶縁、接地記号は保護接地。",
       "choiceNotes": [
