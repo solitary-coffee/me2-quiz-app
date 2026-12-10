@@ -3,3 +3,5 @@ node_modules/
 .dev.vars
 *.log
 User_deta/*.local.json
+
+.wrangler/
