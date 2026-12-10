@@ -224,13 +224,15 @@ export async function onRequestPost(context) {
   try {
     return await handlePost(context);
   } catch (e) {
-    return json({ error: `認証APIでエラーが発生しました: ${e && e.message ? e.message : String(e)}` }, { status: 500 });
+    console.error('認証API', e);
+    return json({ error: '認証APIでエラーが発生しました。時間をおいて再度お試しください。' }, { status: 500 });
   }
 }
 export async function onRequestGet(context) {
   try {
     return await handleGet(context);
   } catch (e) {
-    return json({ authenticated: false, error: `認証APIでエラーが発生しました: ${e && e.message ? e.message : String(e)}` }, { status: 200 });
+    console.error('認証API', e);
+    return json({ authenticated: false, error: '認証APIでエラーが発生しました。時間をおいて再度お試しください。' }, { status: 200 });
   }
 }

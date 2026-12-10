@@ -205,14 +205,16 @@ async function cleanupDuplicateHistory(kv, account, examId, part) {
   const before = rows.length;
   const { kept, duplicates } = compactDuplicateAttempts(rows, examId, part);
 
-  // DB内を正規化するため、旧attemptキーと旧historyキーをいったん消して、重複除去後の履歴だけを書き戻す。
-  // これにより、表示上だけでなくKV上の重複も減る。
-  await Promise.all((listed.keys || []).map(k => kv.delete(k.name)));
-  await kv.delete(legacyKey);
+  // 途中で失敗しても履歴が消えないよう、先に残す履歴を書き戻し、そのあと不要になったキーだけを消す。
+  const keptKeys = new Set();
   for (const attempt of kept) {
     const normalized = normalizeAttempt(attempt, examId, part, false);
-    await kv.put(attemptKey(account, examId, part, normalized.attemptId), JSON.stringify({ savedAt: new Date().toISOString(), accountType: account.type, data: normalized }));
+    const k = attemptKey(account, examId, part, normalized.attemptId);
+    await kv.put(k, JSON.stringify({ savedAt: new Date().toISOString(), accountType: account.type, data: normalized }));
+    keptKeys.add(k);
   }
+  await Promise.all((listed.keys || []).filter(k => !keptKeys.has(k.name)).map(k => kv.delete(k.name)));
+  if (Array.isArray(legacyData)) await kv.delete(legacyKey);
   return { before, after: kept.length, deleted: Math.max(0, before - kept.length), rewritten: kept.length, duplicateRows: duplicates.length };
 }
 

@@ -95,6 +95,7 @@ window.MathJax = {
 };
 </script>
 <script defer src="https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-mml-chtml.js"
+        integrity="sha384-Wuix6BuhrWbjDBs24bXrjf4ZQ5aFeFWBuKkFekO2t8xFU0iNaLQfp2K6/1Nxveei"
         crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 
 <style>
@@ -1764,6 +1765,9 @@ html[data-theme="dark"] .question-annotation strong{color:#fcd34d}
 html[data-theme="dark"] .latex-backslash-note{background:#172554;color:#dbeafe;border-color:#1d4ed8}
 
 </style>
+  <link rel="stylesheet" href="/assets/mobile.css?v=20260904" media="all">
+  <link rel="stylesheet" href="/assets/header-stability.css?v=20260904" media="all">
+  <link rel="stylesheet" href="/assets/exam47-preliminary.css?v=20260905" media="all">
 </head>
 <body>
 <header><div class="header-inner"><h1>ME2種 過去問演習</h1><div class="top-actions"><span class="badge" id="userBadge">ログイン確認中</span><span class="badge" id="sourceBadge">サイト内確認中</span><span class="badge" id="partBadge">未開始</span><span class="badge" id="timerBadge">00:00</span><span class="badge" id="scoreBadge">0/0 正解</span><span class="badge" id="versionBadge">確認中</span><button class="ghost theme-toggle" id="themeToggle" onclick="toggleTheme()" type="button" aria-label="表示モードを切り替え">🌙 ダーク</button><span class="save-state" id="saveStateText"></span></div></div></header>
@@ -3350,7 +3354,7 @@ function guestHeaders(){
  if(!g||!g.id||!g.token) return {};
  return {'X-ME2-Guest-Id':g.id,'X-ME2-Guest-Token':g.token,'X-ME2-Guest-Name':g.name||'ゲスト'};
 }
-function saveLocal(k,v){localStorage.setItem(k,JSON.stringify(v))}function loadLocal(k,f=null){try{return JSON.parse(localStorage.getItem(k)||'null')??f}catch(e){return f}}
+function saveLocal(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){if(!window.__saveLocalWarned){window.__saveLocalWarned=true;console.warn('この端末に保存できませんでした（容量不足やプライベートモードの可能性）',e)}}}function loadLocal(k,f=null){try{return JSON.parse(localStorage.getItem(k)||'null')??f}catch(e){return f}}
 const stateKey=(examId,part)=>`me2_state_${examId}_${part}`; const historyKey=(examId,part)=>`me2_history_${examId}_${part}`;
 const cloudStateTimers={}, cloudStateLast={};
 async function apiProgress(method, payload=null){
@@ -8764,5 +8768,6 @@ init();
  </div>
 </div>
 
+  <script defer src="/assets/exam47-preliminary.js?v=20260905"></script>
 </body>
 </html>
