@@ -1,21 +1,4 @@
-function decodeJwtPayload(jwt) {
-  try {
-    const part = String(jwt || '').split('.')[1];
-    if (!part) return {};
-    const b64 = part.replace(/-/g, '+').replace(/_/g, '/');
-    const json = atob(b64.padEnd(Math.ceil(b64.length / 4) * 4, '='));
-    return JSON.parse(json);
-  } catch (_) { return {}; }
-}
-function getAccessEmail(request) {
-  const jwt = request.headers.get('Cf-Access-Jwt-Assertion') || request.headers.get('CF-Access-Jwt-Assertion') || '';
-  const payload = decodeJwtPayload(jwt);
-  return request.headers.get('Cf-Access-Authenticated-User-Email')
-    || request.headers.get('CF-Access-Authenticated-User-Email')
-    || payload.email
-    || payload.sub
-    || null;
-}
+// Cloudflare Access の JWT は署名を検証できないため受け付けない（なりすまし防止）。
 function safeId(v) { return String(v || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 100); }
 function safeLoginId(v) {
   const id = String(v || '').trim().toLowerCase();
@@ -57,8 +40,6 @@ async function getAccount(request, kv) {
     const hash = await sha256Hex(`${guestId}:${guestToken}`);
     return { type: 'guest', id: `guest:${safeId(guestId)}:${hash.slice(0, 40)}`, label: guestName || guestId, publicId: guestId };
   }
-  const email = getAccessEmail(request);
-  if (email) return { type: 'access', id: `access:${safeId(email)}`, email, label: email };
   return null;
 }
 function key(account, type, examId, part) {
@@ -73,12 +54,23 @@ function attemptKey(account, examId, part, attemptId) {
 function newAttemptId() {
   return `att_${Date.now().toString(36)}_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
 }
-async function bodyJson(request) { try { return await request.json(); } catch (_) { return {}; } }
+const ALLOWED_TYPES = new Set(['state', 'attempt', 'history', 'historyDedupe', 'history_duplicates']);
+const MAX_BODY_BYTES = 256 * 1024;
+function validTarget(type, examId, part) {
+  return ALLOWED_TYPES.has(String(type)) && /^[0-9a-zA-Z_-]{1,40}$/.test(String(examId)) && /^[a-zA-Z0-9_-]{1,20}$/.test(String(part));
+}
+async function bodyJson(request) {
+  try {
+    const text = await request.text();
+    if (new TextEncoder().encode(text).length > MAX_BODY_BYTES) return { __tooLarge: true };
+    return JSON.parse(text);
+  } catch (_) { return {}; }
+}
 async function requireAccountAndKv(context) {
   if (!context.env.ME2_PROGRESS) return { error: Response.json({ error: 'ME2_PROGRESS KV binding is not configured' }, { status: 500 }) };
   const kv = context.env.ME2_PROGRESS;
   const account = await getAccount(context.request, kv);
-  if (!account) return { error: Response.json({ error: 'site login, guest login, or Cloudflare Access login required' }, { status: 401 }) };
+  if (!account) return { error: Response.json({ error: 'site login or guest login required' }, { status: 401 }) };
   return { account, kv };
 }
 function publicAccount(account) {
@@ -232,6 +224,7 @@ export async function onRequestGet(context) {
   const examId = url.searchParams.get('examId') || '';
   const part = url.searchParams.get('part') || '';
   if (!examId || !part) return Response.json({ ok: true, authenticated: true, cloudSave: true, account: publicAccount(account) });
+  if (!validTarget(type, examId, part)) return Response.json({ error: 'invalid type, examId or part' }, { status: 400 });
   if (type === 'history' || type === 'attempt') {
     const data = await readHistory(kv, account, examId, part);
     return Response.json({ ok: true, data, account: publicAccount(account) });
@@ -243,7 +236,9 @@ export async function onRequestPost(context) {
   const checked = await requireAccountAndKv(context); if (checked.error) return checked.error;
   const { account, kv } = checked;
   const body = await bodyJson(context.request);
+  if (body.__tooLarge) return Response.json({ error: 'request body too large' }, { status: 413 });
   if (!body.type || !body.examId || !body.part) return Response.json({ error: 'type, examId, part are required' }, { status: 400 });
+  if (!validTarget(body.type, body.examId, body.part)) return Response.json({ error: 'invalid type, examId or part' }, { status: 400 });
   if (body.type === 'attempt') {
     const attempt = await saveAttempt(kv, account, body.examId, body.part, body.data);
     return Response.json({ ok: true, attemptId: attempt.attemptId, account: publicAccount(account) });
@@ -266,7 +261,9 @@ export async function onRequestDelete(context) {
   const checked = await requireAccountAndKv(context); if (checked.error) return checked.error;
   const { account, kv } = checked;
   const body = await bodyJson(context.request);
+  if (body.__tooLarge) return Response.json({ error: 'request body too large' }, { status: 413 });
   if (!body.type || !body.examId || !body.part) return Response.json({ error: 'type, examId, part are required' }, { status: 400 });
+  if (!validTarget(body.type, body.examId, body.part)) return Response.json({ error: 'invalid type, examId or part' }, { status: 400 });
   if (body.type === 'history' || body.type === 'attempt') {
     const listed = await kv.list({ prefix: attemptPrefix(account, body.examId, body.part), limit: 300 });
     await Promise.all((listed.keys || []).map(k => kv.delete(k.name)));
