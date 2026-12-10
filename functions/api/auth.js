@@ -1,4 +1,9 @@
+import { authLimited, recordAuthFailure, tooManyAttempts, timingSafeEqualText } from '../_shared/auth-limit.js';
+
 const MIN_PASSWORD_LENGTH = 8;
+// Secret 未設定の時代に作られた v1〜v3 の照合に使う既定値。新しい保存（v4）には使わない。
+const LEGACY_PEPPER = 'me2-default-pepper-change-me';
+const AUTH_LIMITS = { ip: 10, id: 20 };
 
 function safeLoginId(v) {
   const id = String(v || '').trim().toLowerCase();
@@ -34,19 +39,23 @@ async function sha256Hex(text) {
 async function bodyJson(request) {
   try { return await request.json(); } catch (_) { return {}; }
 }
-function passwordPepper(env) {
-  return env.ME2_AUTH_PEPPER || env.AUTH_PEPPER || 'me2-default-pepper-change-me';
+function currentPepper(env) {
+  return env.ME2_AUTH_PEPPER || env.AUTH_PEPPER || '';
+}
+// Secret があれば v4（Secret の pepper）、なければ従来どおり v3（既定値）で保存する。
+function targetVersion(env) {
+  return currentPepper(env) ? 4 : 3;
 }
 function validPassword(password) {
   const p = String(password || '');
   return p.length >= MIN_PASSWORD_LENGTH && p.length <= 128;
 }
-async function saltedPasswordHash(env, loginId, password, salt) {
+async function saltedPasswordHash(pepper, loginId, password, salt) {
   // Cloudflare Pages/Workers 環境差でPBKDF2が500になることがあるため、
   // HMAC-SHA-256を優先し、失敗時はSHA-256へフォールバックする。
   const enc = new TextEncoder();
   const message = enc.encode(`${loginId}:${salt}:${String(password || '')}`);
-  const keyText = `${passwordPepper(env)}:${salt}:${loginId}`;
+  const keyText = `${pepper}:${salt}:${loginId}`;
   try {
     const key = await crypto.subtle.importKey(
       'raw',
@@ -61,24 +70,32 @@ async function saltedPasswordHash(env, loginId, password, salt) {
     return { method: 'salted-sha256-v1', hash: await sha256Hex(`${keyText}:${String(password || '')}`) };
   }
 }
-async function legacyPasswordHash(env, loginId, password) {
-  return sha256Hex(`${loginId}:${String(password || '')}:${passwordPepper(env)}`);
+async function legacyPasswordHash(loginId, password) {
+  return sha256Hex(`${loginId}:${String(password || '')}:${LEGACY_PEPPER}`);
 }
 async function makePasswordRecord(env, loginId, password) {
   const salt = randomHex(16);
-  const result = await saltedPasswordHash(env, loginId, password, salt);
+  const version = targetVersion(env);
+  const pepper = version === 4 ? currentPepper(env) : LEGACY_PEPPER;
+  const result = await saltedPasswordHash(pepper, loginId, password, salt);
   return {
-    passwordVersion: 3,
+    passwordVersion: version,
     passwordMethod: result.method,
     passwordSalt: salt,
-    passwordHashV3: result.hash,
+    [version === 4 ? 'passwordHashV4' : 'passwordHashV3']: result.hash,
     updatedAt: new Date().toISOString(),
   };
 }
 async function verifyPassword(env, loginId, password, account) {
+  if (account?.passwordVersion === 4 && account.passwordSalt && account.passwordHashV4) {
+    const pepper = currentPepper(env);
+    if (!pepper) return { ok: false, legacy: false, misconfigured: true };
+    const result = await saltedPasswordHash(pepper, loginId, password, account.passwordSalt);
+    return { ok: await timingSafeEqualText(result.hash, account.passwordHashV4), legacy: false };
+  }
   if (account?.passwordVersion === 3 && account.passwordSalt && account.passwordHashV3) {
-    const result = await saltedPasswordHash(env, loginId, password, account.passwordSalt);
-    return { ok: result.hash === account.passwordHashV3, legacy: false };
+    const result = await saltedPasswordHash(LEGACY_PEPPER, loginId, password, account.passwordSalt);
+    return { ok: await timingSafeEqualText(result.hash, account.passwordHashV3), legacy: targetVersion(env) !== 3 };
   }
 
   // v1.8.0で作成されたPBKDF2形式が存在する場合は、対応環境では検証する。
@@ -88,7 +105,7 @@ async function verifyPassword(env, loginId, password, account) {
       const enc = new TextEncoder();
       const material = await crypto.subtle.importKey(
         'raw',
-        enc.encode(`${loginId}:${String(password || '')}:${passwordPepper(env)}`),
+        enc.encode(`${loginId}:${String(password || '')}:${LEGACY_PEPPER}`),
         'PBKDF2',
         false,
         ['deriveBits']
@@ -99,7 +116,7 @@ async function verifyPassword(env, loginId, password, account) {
         material,
         256
       );
-      return { ok: bytesToHex(bits) === account.passwordHashV2, legacy: true };
+      return { ok: await timingSafeEqualText(bytesToHex(bits), account.passwordHashV2), legacy: true };
     } catch (_) {
       return { ok: false, legacy: false };
     }
@@ -107,8 +124,8 @@ async function verifyPassword(env, loginId, password, account) {
 
   // 旧SHA-256形式
   if (account?.passwordHash) {
-    const h = await legacyPasswordHash(env, loginId, password);
-    return { ok: h === account.passwordHash, legacy: true };
+    const h = await legacyPasswordHash(loginId, password);
+    return { ok: await timingSafeEqualText(h, account.passwordHash), legacy: true };
   }
 
   return { ok: false, legacy: false };
@@ -143,11 +160,16 @@ async function handlePost(context) {
   if (!validPassword(password)) return json({ error: `保存用パスワードは${MIN_PASSWORD_LENGTH}文字以上128文字以下にしてください。` }, { status: 400 });
   if (password.toLowerCase().includes(loginId)) return json({ error: 'パスワードにログインIDを含めないでください。' }, { status: 400 });
 
+  if (await authLimited(kv, 'user', context.request, loginId, AUTH_LIMITS)) return tooManyAttempts(json);
+
   const accountKey = `account:${loginId}`;
   const existing = await kv.get(accountKey, 'json');
 
   if (action === 'register') {
-    if (existing) return json({ error: 'このログインIDはすでに使われています。' }, { status: 409 });
+    if (existing) {
+      await recordAuthFailure(kv, 'user', context.request, loginId);
+      return json({ error: 'このログインIDはすでに使われています。' }, { status: 409 });
+    }
     const passRecord = await makePasswordRecord(context.env, loginId, password);
     const account = {
       loginId,
@@ -161,12 +183,15 @@ async function handlePost(context) {
   }
 
   if (action === 'login') {
-    if (!existing) return json({ error: 'ログインIDまたはパスワードが違います。' }, { status: 401 });
-    const verified = await verifyPassword(context.env, loginId, password, existing);
-    if (!verified.ok) return json({ error: 'ログインIDまたはパスワードが違います。' }, { status: 401 });
+    const verified = existing ? await verifyPassword(context.env, loginId, password, existing) : { ok: false };
+    if (verified.misconfigured) return json({ error: 'サーバーの設定（AUTH_PEPPER）が未完了のため、ログインできません。' }, { status: 503 });
+    if (!verified.ok) {
+      await recordAuthFailure(kv, 'user', context.request, loginId);
+      return json({ error: 'ログインIDまたはパスワードが違います。' }, { status: 401 });
+    }
 
-    // 旧形式はログイン成功時にv3へ自動更新
-    if (verified.legacy || existing.passwordVersion !== 3) {
+    // 旧形式はログイン成功時に今の形式（Secret があれば v4）へ自動更新
+    if (verified.legacy || existing.passwordVersion !== targetVersion(context.env)) {
       const upgraded = {
         ...existing,
         ...(await makePasswordRecord(context.env, loginId, password)),
@@ -174,12 +199,9 @@ async function handlePost(context) {
       delete upgraded.passwordHash;
       delete upgraded.passwordHashV2;
       delete upgraded.passwordIterations;
+      if (upgraded.passwordVersion === 4) delete upgraded.passwordHashV3;
+      else delete upgraded.passwordHashV4;
       await kv.put(accountKey, JSON.stringify(upgraded));
-      existing.passwordVersion = upgraded.passwordVersion;
-      existing.passwordMethod = upgraded.passwordMethod;
-      existing.passwordSalt = upgraded.passwordSalt;
-      existing.passwordHashV3 = upgraded.passwordHashV3;
-      existing.updatedAt = upgraded.updatedAt;
     }
 
     const session = await createSession(kv, existing);
